@@ -1,0 +1,252 @@
+"""MCP server: registers all tools on a FastMCP instance.
+
+Tools delegate to the singleton Session under a per-call lock so concurrent
+agent calls cannot corrupt the GDB state machine.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+
+from .errors import KkkMcpError
+from .qemu import LaunchConfig
+from .session import get_session
+
+mcp = FastMCP("kkk-qemu-mcp")
+
+
+def _bytes_to_payload(data: bytes) -> dict[str, Any]:
+    return {
+        "text": data.decode("utf-8", errors="replace"),
+        "raw_hex": data.hex(),
+        "len": len(data),
+    }
+
+
+# ===== QEMU lifecycle =====
+
+@mcp.tool()
+def qemu_launch(
+    kernel: str,
+    machine: str = "virt",
+    smp: int = 1,
+    memory: str = "128M",
+    bios: str = "default",
+    extra_args: list[str] | None = None,
+    freeze: bool = True,
+    gdb_port: int = 1234,
+    qemu_binary: str = "qemu-system-riscv64",
+) -> dict:
+    """Start qemu-system-riscv64 with a GDB stub on `gdb_port` and serial->file.
+
+    Args:
+        kernel: path to the ELF (or raw kernel image) to boot.
+        machine: -machine value (default 'virt').
+        smp: -smp count.
+        memory: -m value (e.g. "128M", "1G").
+        bios: -bios value ("default" loads OpenSBI; pass "none" to skip).
+        extra_args: extra raw argv passed to qemu after the standard set.
+        freeze: pass -S so the CPU halts at start (typical for OS bringup).
+        gdb_port: TCP port for the GDB stub.
+        qemu_binary: override the qemu binary name.
+    """
+    sess = get_session()
+    with sess.lock:
+        cfg = LaunchConfig(
+            kernel=kernel, machine=machine, smp=smp, memory=memory, bios=bios,
+            extra_args=list(extra_args or []), freeze=freeze, gdb_port=gdb_port,
+            qemu_binary=qemu_binary,
+        )
+        return sess.qemu.launch(cfg)
+
+
+@mcp.tool()
+def qemu_stop() -> dict:
+    """Terminate the running qemu process (and force-kill if needed)."""
+    sess = get_session()
+    with sess.lock:
+        # Best-effort detach gdb first to avoid a stale connection on next launch.
+        if sess.gdb.is_attached:
+            try:
+                sess.gdb.detach()
+            except KkkMcpError:
+                pass
+        return sess.qemu.stop()
+
+
+@mcp.tool()
+def qemu_status() -> dict:
+    """Report whether qemu is running, plus pid/uptime/gdb_port."""
+    sess = get_session()
+    with sess.lock:
+        return sess.qemu.status()
+
+
+# ===== Serial =====
+
+@mcp.tool()
+def serial_read(offset: int = 0, max_bytes: int = 8192) -> dict:
+    """Read up to `max_bytes` from the serial log starting at byte `offset`.
+
+    Returns text (utf-8 lossy), raw_hex, len, next_offset, eof, size.
+    Use the returned next_offset to keep streaming.
+    """
+    sess = get_session()
+    with sess.lock:
+        result = sess.serial.read(offset=offset, max_bytes=max_bytes)
+    data = result.pop("data")
+    return {**_bytes_to_payload(data), **result}
+
+
+@mcp.tool()
+def serial_clear() -> dict:
+    """Truncate the serial log. Returns offsets back to 0."""
+    sess = get_session()
+    with sess.lock:
+        return sess.serial.clear()
+
+
+# ===== GDB lifecycle =====
+
+@mcp.tool()
+def gdb_attach(
+    elf: str,
+    port: int = 1234,
+    arch: str = "riscv:rv64",
+    gdb_binary: str | None = None,
+) -> dict:
+    """Spawn gdb (multiarch by default), load ELF symbols, attach to qemu's stub.
+
+    Args:
+        elf: ELF path with DWARF info (used for symbols).
+        port: TCP port of the qemu gdb stub.
+        arch: GDB architecture string.
+        gdb_binary: override gdb binary; defaults to first found of
+            gdb-multiarch / riscv64-unknown-elf-gdb / gdb.
+    """
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.attach(elf=elf, port=port, gdb_binary=gdb_binary, arch=arch)
+
+
+@mcp.tool()
+def gdb_detach() -> dict:
+    """Disconnect from the remote target and exit the gdb subprocess."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.detach()
+
+
+# ===== GDB execution =====
+
+@mcp.tool()
+def gdb_continue(timeout_s: float = 5.0) -> dict:
+    """Resume execution; wait up to `timeout_s` for *stopped, else report running."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.cont(timeout_s=timeout_s)
+
+
+@mcp.tool()
+def gdb_interrupt() -> dict:
+    """Interrupt the running target; returns the resulting stop frame if any."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.interrupt()
+
+
+@mcp.tool()
+def gdb_step() -> dict:
+    """Source-level step into."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.step()
+
+
+@mcp.tool()
+def gdb_stepi() -> dict:
+    """Single instruction step."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.stepi()
+
+
+# ===== Breakpoints =====
+
+@mcp.tool()
+def gdb_break(location: str) -> dict:
+    """Insert a breakpoint. `location` accepts symbol, *0xADDR, or file:line."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.break_insert(location)
+
+
+@mcp.tool()
+def gdb_break_clear(num: int) -> dict:
+    """Delete breakpoint by number."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.break_delete(num)
+
+
+@mcp.tool()
+def gdb_break_list() -> dict:
+    """List all current breakpoints."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.break_list()
+
+
+# ===== Registers / memory / eval =====
+
+@mcp.tool()
+def gdb_read_regs(group: str = "all") -> dict:
+    """Read registers. group ∈ {"all", "general", "csr"}.
+
+    "csr" returns RISC-V CSRs (mstatus/mepc/mcause/mtvec/satp/...).
+    """
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.read_regs(group=group)
+
+
+@mcp.tool()
+def gdb_read_mem(addr: str, size: int) -> dict:
+    """Read `size` bytes at `addr` (hex/decimal string). Returns hex contents."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.read_mem(addr, size)
+
+
+@mcp.tool()
+def gdb_write_mem(addr: str, hex: str) -> dict:
+    """Write hex bytes at `addr`. `hex` must be even-length [0-9a-f]."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.write_mem(addr, hex)
+
+
+@mcp.tool()
+def gdb_eval(expr: str) -> dict:
+    """Evaluate a GDB expression (uses ELF symbols)."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.evaluate(expr)
+
+
+@mcp.tool()
+def gdb_backtrace() -> dict:
+    """Return the current call stack."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.backtrace()
+
+
+@mcp.tool()
+def gdb_disasm(addr: str, count: int = 10) -> dict:
+    """Disassemble `count` instructions starting at `addr`."""
+    sess = get_session()
+    with sess.lock:
+        return sess.gdb.disasm(addr, count=count)

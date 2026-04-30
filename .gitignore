@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Runtime work directory (qemu serial logs etc.)
+.qemu-mcp/
+
+# Build artifacts from examples
+examples/**/*.o
+examples/**/*.elf
+examples/**/*.bin
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store

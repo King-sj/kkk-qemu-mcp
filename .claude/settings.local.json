@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(wsl bash -c \"cat /home/songjian06/code/kos/Makefile | sed -n '80,160p'\")"
+    ]
+  }
+}

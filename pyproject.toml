@@ -1,0 +1,20 @@
+[project]
+name = "kkk-qemu-mcp"
+version = "0.1.0"
+description = "MCP server driving QEMU + GDB for RISC-V OS development"
+readme = "README.md"
+authors = [
+    { name = "songjian", email = "2175616761@qq.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.2",
+    "pygdbmi>=0.11",
+]
+
+[project.scripts]
+kkk-qemu-mcp = "kkk_qemu_mcp.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10.0"]
+build-backend = "uv_build"
