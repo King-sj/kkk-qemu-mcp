@@ -23,7 +23,7 @@ DEFAULT_GDB_PORT = 1234
 
 @dataclass
 class LaunchConfig:
-    kernel: str
+    kernel: str | None = None
     machine: str = "virt"
     smp: int = 1
     memory: str = "128M"
@@ -63,9 +63,11 @@ class QemuProcess:
                 f"{cfg.qemu_binary} not in PATH. Install QEMU and add it to PATH.",
             )
 
-        kernel_path = Path(cfg.kernel).expanduser().resolve()
-        if not kernel_path.is_file():
-            raise KkkMcpError("kernel_not_found", str(kernel_path))
+        kernel_path: Path | None = None
+        if cfg.kernel is not None:
+            kernel_path = Path(cfg.kernel).expanduser().resolve()
+            if not kernel_path.is_file():
+                raise KkkMcpError("kernel_not_found", str(kernel_path))
 
         # Truncate serial log so reads start at offset 0.
         self.serial_log.write_bytes(b"")
@@ -76,7 +78,7 @@ class QemuProcess:
             "-smp", str(cfg.smp),
             "-m", cfg.memory,
             "-bios", cfg.bios,
-            "-kernel", str(kernel_path),
+            *(["-kernel", str(kernel_path)] if kernel_path else []),
             "-nographic",
             "-serial", f"file:{self.serial_log}",
             "-gdb", f"tcp::{cfg.gdb_port}",

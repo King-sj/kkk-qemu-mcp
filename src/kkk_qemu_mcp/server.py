@@ -29,7 +29,7 @@ def _bytes_to_payload(data: bytes) -> dict[str, Any]:
 
 @mcp.tool()
 def qemu_launch(
-    kernel: str,
+    kernel: str | None = None,
     machine: str = "virt",
     smp: int = 1,
     memory: str = "128M",
@@ -42,7 +42,10 @@ def qemu_launch(
     """Start qemu-system-riscv64 with a GDB stub on `gdb_port` and serial->file.
 
     Args:
-        kernel: path to the ELF (or raw kernel image) to boot.
+        kernel: path to the ELF (or raw kernel image) to boot. Optional; omit
+            (or pass null) when booting via -bios + -device loader (e.g.
+            RustSBI / kos style where firmware and kernel are loaded through
+            extra_args as separate `-device loader,file=...,addr=...` entries).
         machine: -machine value (default 'virt').
         smp: -smp count.
         memory: -m value (e.g. "128M", "1G").
