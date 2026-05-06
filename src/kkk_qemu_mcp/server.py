@@ -122,6 +122,46 @@ def serial_clear() -> dict:
 
 
 @mcp.tool()
+def serial_write(
+    text: str = "",
+    raw_hex: str = "",
+    append_newline: bool = True,
+) -> dict:
+    """Send bytes to the guest's serial input (interactive shell input, etc.).
+
+    Provide exactly one of `text` (utf-8 string) or `raw_hex` (e.g. "0a" for
+    LF, "1b5b41" for ESC[A / up arrow). When using `text`, `append_newline`
+    appends a single '\\n' (LF, 0x0a) — the typical "press Enter" gesture.
+    For `raw_hex`, `append_newline` is ignored.
+
+    Returns: bytes_sent, hex_sent (what actually went on the wire).
+
+    Errors: serial_not_connected (qemu not running), serial_write_failed,
+    bad_args (both text and raw_hex empty, or both provided), bad_hex.
+    """
+    if text and raw_hex:
+        raise KkkMcpError("bad_args", "provide either text or raw_hex, not both")
+    if not text and not raw_hex:
+        raise KkkMcpError("bad_args", "provide text or raw_hex")
+
+    if raw_hex:
+        cleaned = raw_hex.replace(" ", "").replace("\n", "")
+        try:
+            data = bytes.fromhex(cleaned)
+        except ValueError as e:
+            raise KkkMcpError("bad_hex", f"{e}: {raw_hex!r}") from e
+    else:
+        payload = text.encode("utf-8")
+        data = payload + (b"\n" if append_newline else b"")
+
+    sess = get_session()
+    # Do NOT hold sess.lock around the socket write — `wait_for` and other
+    # tools should keep working while we type. Serial writer has its own lock.
+    n = sess.qemu.write_serial(data)
+    return {"bytes_sent": n, "hex_sent": data.hex()}
+
+
+@mcp.tool()
 def serial_grep(
     pattern: str,
     offset: int = 0,
