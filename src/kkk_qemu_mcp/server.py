@@ -12,6 +12,7 @@ from mcp.server.fastmcp import FastMCP
 
 from .errors import KkkMcpError
 from .qemu import LaunchConfig
+from .serial import collapse_repeats as _collapse_repeats
 from .session import get_session
 
 mcp = FastMCP("kkk-qemu-mcp")
@@ -90,17 +91,26 @@ def qemu_status() -> dict:
 # ===== Serial =====
 
 @mcp.tool()
-def serial_read(offset: int = 0, max_bytes: int = 8192) -> dict:
+def serial_read(
+    offset: int = 0, max_bytes: int = 8192, collapse_repeats: bool = False
+) -> dict:
     """Read up to `max_bytes` from the serial log starting at byte `offset`.
 
     Returns text (utf-8 lossy), raw_hex, len, next_offset, eof, size.
     Use the returned next_offset to keep streaming.
+
+    collapse_repeats: when true, consecutive identical lines in `text` are
+    folded into '<line>  [xN]' to save context. raw_hex / len / next_offset /
+    size remain in original-byte units, so streaming offsets are unaffected.
     """
     sess = get_session()
     with sess.lock:
         result = sess.serial.read(offset=offset, max_bytes=max_bytes)
     data = result.pop("data")
-    return {**_bytes_to_payload(data), **result}
+    payload = _bytes_to_payload(data)
+    if collapse_repeats:
+        payload["text"] = _collapse_repeats(payload["text"])
+    return {**payload, **result}
 
 
 @mcp.tool()
@@ -109,6 +119,80 @@ def serial_clear() -> dict:
     sess = get_session()
     with sess.lock:
         return sess.serial.clear()
+
+
+@mcp.tool()
+def serial_grep(
+    pattern: str,
+    offset: int = 0,
+    max_scan_bytes: int = 1_048_576,
+    limit: int = 200,
+    case_sensitive: bool = False,
+    collapse_repeats: bool = True,
+) -> dict:
+    """Filter serial log lines by Python regex; return last `limit` matches.
+
+    By default consecutive identical matched lines are folded into
+    '<line>  [xN]' (set collapse_repeats=false to keep every physical line).
+
+    Args:
+        pattern: Python regex (re.IGNORECASE unless case_sensitive=true).
+        offset: byte offset into the log to start scanning from (default 0).
+        max_scan_bytes: cap how much of the log to read (default 1 MiB,
+            max 16 MiB). Set lower when the log is huge and you only want a tail.
+        limit: keep the last N matches after collapsing (default 200, max 2000).
+        case_sensitive: pass true for case-sensitive matching.
+        collapse_repeats: fold adjacent identical lines.
+
+    Returns: matches[{line_no, byte_offset, text}], matched_count (after
+    collapse), raw_matched (before collapse), scanned_bytes,
+    scan_start_offset, scan_end_offset, size, truncated.
+    """
+    sess = get_session()
+    with sess.lock:
+        return sess.serial.grep(
+            pattern=pattern,
+            offset=offset,
+            max_scan_bytes=max_scan_bytes,
+            limit=limit,
+            case_sensitive=case_sensitive,
+            collapse_repeats=collapse_repeats,
+        )
+
+
+@mcp.tool()
+def serial_wait_for(
+    pattern: str,
+    timeout_s: float = 30.0,
+    start_offset: int = -1,
+    case_sensitive: bool = False,
+) -> dict:
+    """Block until `pattern` appears in the serial log, or timeout.
+
+    Args:
+        pattern: Python regex to search for in each line.
+        timeout_s: max wait in seconds (0 < t <= 600).
+        start_offset: byte offset to begin watching from. Default -1 means
+            "from current EOF" (only future output). Pass 0 to also scan
+            existing content.
+        case_sensitive: pass true for case-sensitive matching.
+
+    Returns:
+        matched=true: reason='matched', line, line_no (relative to scan
+            window), byte_offset, next_offset, elapsed_s, size.
+        matched=false: reason='timeout', elapsed_s, size.
+
+    Note: this tool intentionally does NOT hold the session lock during its
+    poll loop, so concurrent qemu_status / serial_read calls keep working
+    while you wait.
+    """
+    sess = get_session()
+    return sess.serial.wait_for(
+        pattern=pattern,
+        timeout_s=timeout_s,
+        start_offset=start_offset,
+        case_sensitive=case_sensitive,
+    )
 
 
 # ===== GDB lifecycle =====
